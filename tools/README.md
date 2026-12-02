@@ -26,7 +26,11 @@ See the [CLI documentation](../cli/README.md) for the recommended way to run eva
 Helpers for uploading and downloading files from S3-compatible storage.
 
 ```python
-from rakam_systems_tools.utils.s3 import S3Client
+from rakam_systems_tools.utils.s3 import s3
+
+s3.upload_file("a/b.json", b"{}", content_type="application/json")
+# SigV4 presigned upload URL; the client must send exactly this Content-Type
+url = s3.presigned_url("a/b.json", method="PUT", content_type="application/json")
 ```
 
 ### Logging, Metrics & Tracing

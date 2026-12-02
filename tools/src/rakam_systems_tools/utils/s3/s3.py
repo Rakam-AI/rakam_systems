@@ -7,6 +7,7 @@ This module provides a thin wrapper around boto3's S3 client with:
 
 - Environment-based configuration (credentials, endpoint, region, bucket)
 - Simple CRUD operations (upload, download, delete, list)
+- SigV4 presigned GET/PUT URLs (``presigned_url``) for direct client uploads
 - Support for S3-compatible services (OVH, Scaleway, MinIO, etc.)
 - Consistent error handling and logging
 - A stable import path for all internal modules:
@@ -29,7 +30,8 @@ from typing import Any, Dict, Iterator, List, Optional
 
 try:
     import boto3
-    from botocore.exceptions import ClientError
+    from botocore.config import Config
+    from botocore.exceptions import BotoCoreError, ClientError
 except ImportError:
     raise ImportError(
         "boto3 is required for S3 utilities. Install with: pip install boto3"
@@ -46,6 +48,10 @@ _S3_BUCKET_NAME = os.getenv("S3_BUCKET_NAME")
 
 # Singleton client instance
 _client: Optional[Any] = None
+# Separate SigV4 client for presigning; _client is left as is for existing callers.
+_presign_client: Optional[Any] = None
+
+_PRESIGN_METHODS = {"GET": "get_object", "PUT": "put_object"}
 
 _DEFAULT_CHUNK_SIZE = 1024 * 1024  # 1 MiB — matches the prototyped brick reads
 
@@ -129,8 +135,77 @@ def reset_client() -> None:
 
     Useful for testing or when credentials need to be refreshed.
     """
-    global _client
+    global _client, _presign_client
     _client = None
+    _presign_client = None
+
+
+def _get_presign_client() -> Any:
+    """Get or create the SigV4, path-style client used only for presigning."""
+    global _presign_client
+
+    if _presign_client is not None:
+        return _presign_client
+
+    _validate_config()
+
+    client_config = {
+        'aws_access_key_id': _S3_ACCESS_KEY,
+        'aws_secret_access_key': _S3_SECRET_KEY,
+        'region_name': _S3_REGION,
+        # Path style: custom endpoints (MinIO, SeaweedFS, OVH) need no bucket DNS.
+        'config': Config(signature_version="s3v4", s3={"addressing_style": "path"}),
+    }
+    if _S3_ENDPOINT_URL:
+        client_config['endpoint_url'] = _S3_ENDPOINT_URL
+
+    _presign_client = boto3.client('s3', **client_config)
+    return _presign_client
+
+
+def presigned_url(
+    key: str,
+    method: str = "GET",
+    expires_in: int = 900,
+    bucket: Optional[str] = None,
+    content_type: Optional[str] = None,
+) -> str:
+    """
+    Build a SigV4 presigned URL for a GET or PUT of one object.
+
+    Args:
+        key: The S3 object key (path/filename).
+        method: "GET" (download) or "PUT" (upload).
+        expires_in: Seconds the URL stays valid.
+        bucket: Bucket name (defaults to S3_BUCKET_NAME).
+        content_type: PUT only. Signed into the URL, so the upload must send
+            exactly this Content-Type header or the store refuses it.
+
+    Returns:
+        str: The presigned URL. No network call is made.
+
+    Raises:
+        ValueError: If method is not GET/PUT, or content_type is given for GET.
+        S3ConfigError: If required configuration is missing.
+        S3Error: If signing fails.
+    """
+    method = method.upper()
+    if method not in _PRESIGN_METHODS:
+        raise ValueError(f"method must be GET or PUT, got {method!r}")
+    if content_type and method != "PUT":
+        raise ValueError("content_type applies to PUT only")
+
+    client = _get_presign_client()
+    params = {'Bucket': bucket or _S3_BUCKET_NAME, 'Key': key}
+    if content_type:
+        params['ContentType'] = content_type
+
+    try:
+        return client.generate_presigned_url(
+            _PRESIGN_METHODS[method], Params=params, ExpiresIn=expires_in
+        )
+    except (ClientError, BotoCoreError) as e:
+        raise S3Error(f"Failed to presign {method} for '{key}': {e}")
 
 
 def upload_file(
@@ -539,4 +614,6 @@ __all__ = [
     "create_bucket",
     "bucket_exists",
     "list_buckets",
+    # Presigned URLs
+    "presigned_url",
 ]

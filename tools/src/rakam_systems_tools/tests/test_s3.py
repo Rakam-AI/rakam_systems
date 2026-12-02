@@ -204,3 +204,19 @@ def test_stream_file_offset_past_eof_yields_empty(s3_stream_object):
     """start_offset at the object size yields nothing and does not raise."""
     key, data = s3_stream_object
     assert list(s3.stream_file(key, start_offset=len(data))) == []
+
+
+def test_presigned_put_enforces_signed_content_type(s3_require_config, s3_test_key):
+    """A SigV4 presigned PUT accepts its signed Content-Type and refuses any other."""
+    import requests
+
+    key = s3_test_key + ".presign.json"
+    url = s3.presigned_url(key, method="PUT", content_type="application/json")
+    wrong = requests.put(url, data=b"{}", headers={"Content-Type": "text/plain"})
+    assert wrong.status_code == 403
+    assert requests.put(url, data=b"{}").status_code == 403  # no Content-Type at all
+    ok = requests.put(url, data=b'{"a":1}', headers={"Content-Type": "application/json"})
+    assert ok.status_code == 200
+    got = requests.get(s3.presigned_url(key))
+    assert got.status_code == 200 and got.content == b'{"a":1}'
+    s3.delete_file(key)
