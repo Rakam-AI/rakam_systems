@@ -214,7 +214,7 @@ def test_presigned_put_enforces_signed_content_type(s3_require_config, s3_test_k
     url = s3.presigned_url(key, method="PUT", content_type="application/json")
     wrong = requests.put(url, data=b"{}", headers={"Content-Type": "text/plain"})
     assert wrong.status_code == 403
-    assert requests.put(url, data=b"{}").status_code == 403  # no Content-Type at all
+    assert requests.put(url, data=b"{}").status_code in (400, 403)  # no Content-Type: SeaweedFS 403, MinIO 400
     ok = requests.put(url, data=b'{"a":1}', headers={"Content-Type": "application/json"})
     assert ok.status_code == 200
     got = requests.get(s3.presigned_url(key))
